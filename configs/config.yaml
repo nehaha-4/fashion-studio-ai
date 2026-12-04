@@ -43,3 +43,16 @@ models:
 output:
   results_dir: results
   seed: 21
+
+inventory:
+  # Illustrative full price (in your currency) of a median-priced product. VISUELLE 2.0 prices are
+  # anonymised relative values, so profits are reported relative to this scale.
+  base_price: 1000
+  unit_cost_ratio: 0.38        # production cost / full price (typical fast fashion: 0.30-0.40)
+  salvage_ratio: 0.30          # clearance value of a leftover unit / full price
+  avg_selling_discount: 0.099  # measured: sales-weighted in-season discount in VISUELLE 2.0
+  lead_time_weeks: 2           # for the restock (reorder point) plan
+  service_level: 0.95
+  size_curve: {XS: 0.06, S: 0.22, M: 0.34, L: 0.26, XL: 0.12}
+  # [unit_cost_ratio, salvage_ratio] scenarios to check the results are not an artefact of one assumption
+  sensitivity: [[0.30, 0.15], [0.38, 0.30], [0.45, 0.10], [0.50, 0.40], [0.35, 0.05]]
