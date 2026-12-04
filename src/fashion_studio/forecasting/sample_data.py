@@ -7,6 +7,7 @@ The files match what the official loader expects:
         columns: external_code, retail, season, category, color, fabric,
                  release_date, image_path, restock, 0..11 (weekly sales)
         (the official code reads the LAST 13 columns as restock + 12 weeks)
+    <out>/sales.csv               all rows (default: season split, test = SS19 + AW19)
     <out>/vis2_gtrends_data.csv   weekly Google-Trends-like signal per attribute
     <out>/images/<code>.png       a simple garment silhouette in the product color
 
@@ -121,7 +122,8 @@ def generate(out: Path, n_products: int = 1500, seed: int = 21) -> None:
         col = rng.choice(list(COLORS))
         fab = rng.choice(list(FABRICS))
         release = release_weeks[rng.integers(len(release_weeks))]
-        season = ("SS" if 3 <= release.month <= 8 else "AW") + str(release.year)[-2:]
+        # Seasons are labelled by the selling year, like VISUELLE (SS = spring/summer, AW = autumn/winter)
+        season = ("SS" if 1 <= release.month <= 6 else "AW") + str(release.year)[-2:]
         silhouette, cat_pop = CATEGORIES[cat]
 
         # Demand drivers: attribute popularity x pre-release trend momentum x season fit
@@ -138,7 +140,9 @@ def generate(out: Path, n_products: int = 1500, seed: int = 21) -> None:
         shape = (w + 1) ** peak * np.exp(-decay * (w + 1) * 2.2)
         shape = shape / shape.sum()
 
-        n_stores = rng.integers(3, 8)
+        # Wider distribution -> more total sales (but not perfectly proportional), like real retail
+        n_stores = int(rng.integers(3, 25))
+        total_demand *= (n_stores / 6) ** 0.85
         store_ids = rng.choice(np.arange(1, 60), size=n_stores, replace=False)
         store_share = rng.dirichlet(np.ones(n_stores) * 3)
         img_name = f"{code}.png"
@@ -154,7 +158,10 @@ def generate(out: Path, n_products: int = 1500, seed: int = 21) -> None:
             "release_date", "image_path", "restock"] + [str(i) for i in range(12)]
     df = pd.DataFrame(rows, columns=cols)
 
-    # Temporal split: last ~20% of release dates are the test set (new products the model never saw)
+    # sales.csv: every product-store row (used by the default season split)
+    df.to_csv(out / "sales.csv")
+
+    # stfore_* files: temporal split: last ~20% of release dates are the test set (new products the model never saw)
     cutoff = pd.Timestamp("2019-06-03")
     rd = pd.to_datetime(df["release_date"])
     df[rd < cutoff].to_csv(out / "stfore_train.csv", index=False)

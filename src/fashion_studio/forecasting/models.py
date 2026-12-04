@@ -4,7 +4,12 @@ All models share one interface:
     fit(feats: dict, Y: (n, horizon)) -> self
     predict(feats: dict) -> (n, horizon)
 
-`feats` is the dict produced by FeatureBuilder (keys: tab, attrs, emb, gt, ...).
+`feats` is the dict produced by FeatureBuilder (keys: tab, attrs, emb, gt, n_stores, ...).
+
+Key design choice: total demand scales with how many stores a product launches in
+(a planning decision known before release). Models therefore predict SALES PER STORE
+and multiply by the store count. That way the models must learn what makes a design
+sell better or worse, instead of re-learning "more stores = more sales".
 """
 
 from __future__ import annotations
@@ -25,6 +30,20 @@ class GlobalMean:
 
     def predict(self, feats):
         return np.tile(self.curve_, (len(feats["tab"]), 1))
+
+
+class StoreScaledMean:
+    """Average weekly sales per store x number of launch stores. A strong, simple baseline:
+    any real model must beat this to show it learned something about the design itself."""
+
+    name = "store_scaled_mean"
+
+    def fit(self, feats, Y):
+        self.rate_ = (Y / feats["n_stores"][:, None]).mean(axis=0)
+        return self
+
+    def predict(self, feats):
+        return self.rate_[None, :] * feats["n_stores"][:, None]
 
 
 class AttributeMean:
@@ -67,10 +86,11 @@ class KNNAnalog:
         return z / (np.linalg.norm(z, axis=1, keepdims=True) + 1e-9)
 
     def fit(self, feats, Y):
+        self.Y_ = Y
+        self.R_ = Y / feats["n_stores"][:, None]          # per-store sales curves
         self.mu_ = feats["emb"].mean(axis=0)
         self.sd_ = feats["emb"].std(axis=0) + 1e-6
         self.Z_ = self._space(feats)
-        self.Y_ = Y
         return self
 
     def neighbors(self, feats):
@@ -82,52 +102,59 @@ class KNNAnalog:
         idx, sims = self.neighbors(feats)
         w = np.clip(sims, 1e-3, None)
         w = w / w.sum(axis=1, keepdims=True)
-        return np.einsum("nk,nkh->nh", w, self.Y_[idx])
+        rate = np.einsum("nk,nkh->nh", w, self.R_[idx])
+        return rate * feats["n_stores"][:, None]
 
 
-class LGBMDirect:
-    """One LightGBM model per forecast week, trained on log1p(sales).
+class LGBMRate:
+    """LightGBM with a Tweedie objective on weekly SALES PER STORE, one model per week.
 
-    Inputs: attributes + Google Trends features + calendar + image PCA components.
-    Also trains quantile models on the 12-week TOTAL, giving P10/P50/P90 demand
-    that the inventory optimizer (Phase 2) uses to choose order quantities.
+    - Tweedie suits sales data (many small counts, a few big sellers) and predicts the mean
+      directly, so no log-transform bias correction is needed.
+    - Rows are weighted by store count, so products sold widely count more.
+    - Quantile models on the 12-week per-store total give P10/P50/P90 demand for the
+      inventory optimizer (Phase 2).
+    The store count is deliberately NOT an input feature: test products launch in more stores
+    than training products, and tree models cannot extrapolate beyond the training range.
     """
 
     name = "lightgbm"
 
-    def __init__(self, params: dict | None = None, quantiles=(0.1, 0.5, 0.9), seed: int = 21):
+    def __init__(self, params: dict | None = None, quantiles=(0.1, 0.5, 0.9), seed: int = 21,
+                 tweedie_variance_power: float = 1.3):
         self.params = {"n_estimators": 400, "learning_rate": 0.03, "num_leaves": 31,
                        "min_child_samples": 10, "subsample": 0.8, "subsample_freq": 1,
                        "colsample_bytree": 0.8, "random_state": seed, "verbose": -1}
         self.params.update(params or {})
         self.params.setdefault("subsample_freq", 1)
         self.quantiles = tuple(quantiles)
+        self.tvp = tweedie_variance_power
 
     def fit(self, feats, Y):
-        X = feats["tab"]
-        self.models_ = [LGBMRegressor(**self.params).fit(X, np.log1p(Y[:, h])) for h in range(Y.shape[1])]
-        # Training on log1p predicts the median, which under-forecasts the mean.
-        # Duan's smearing factor rescales predictions so the training total is matched.
-        raw = np.column_stack([np.expm1(m.predict(X)) for m in self.models_]).clip(0)
-        self.smear_ = float(Y.sum() / max(raw.sum(), 1e-9))
-        total = np.log1p(Y.sum(axis=1))
+        X, ns = feats["tab"], feats["n_stores"]
+        R = np.clip(Y, 0, None) / ns[:, None]
+        self.models_ = [
+            LGBMRegressor(objective="tweedie", tweedie_variance_power=self.tvp, **self.params)
+            .fit(X, R[:, h], sample_weight=ns)
+            for h in range(Y.shape[1])
+        ]
+        total_rate = R.sum(axis=1)
         self.q_models_ = {
-            q: LGBMRegressor(objective="quantile", alpha=q, **self.params).fit(X, total)
+            q: LGBMRegressor(objective="quantile", alpha=q, **self.params).fit(X, total_rate)
             for q in self.quantiles
         }
         return self
 
     def predict(self, feats):
         X = feats["tab"]
-        raw = np.column_stack([np.clip(np.expm1(m.predict(X)), 0, None) for m in self.models_])
-        return raw * getattr(self, "smear_", 1.0)
+        rate = np.column_stack([m.predict(X) for m in self.models_]).clip(0)
+        return rate * feats["n_stores"][:, None]
 
     def predict_total_quantiles(self, feats) -> dict[float, np.ndarray]:
         X = feats["tab"]
-        preds = {q: np.clip(np.expm1(m.predict(X)), 0, None) for q, m in self.q_models_.items()}
-        # enforce monotone quantiles (P10 <= P50 <= P90)
-        qs = sorted(preds)
-        stacked = np.sort(np.column_stack([preds[q] for q in qs]), axis=1)
+        qs = sorted(self.q_models_)
+        stacked = np.column_stack([self.q_models_[q].predict(X).clip(0) for q in qs])
+        stacked = np.sort(stacked, axis=1) * feats["n_stores"][:, None]  # monotone P10<=P50<=P90
         return {q: stacked[:, i] for i, q in enumerate(qs)}
 
     def feature_importance(self, names: list[str]) -> pd.Series:
@@ -136,23 +163,19 @@ class LGBMDirect:
 
 
 class HybridTotalShape:
-    """LightGBM predicts HOW MUCH (12-week total), kNN analogs predict WHEN (curve shape).
-
-    Separating volume from timing is a common trick in retail forecasting and usually
-    beats predicting each week independently.
-    """
+    """LightGBM predicts HOW MUCH (12-week total), kNN analogs predict WHEN (curve shape)."""
 
     name = "hybrid_lgbm_knn"
 
-    def __init__(self, lgbm: LGBMDirect, knn: KNNAnalog):
+    def __init__(self, lgbm: LGBMRate, knn: KNNAnalog):
         self.lgbm = lgbm
         self.knn = knn
 
-    def fit(self, feats, Y):  # components are fitted outside, this just checks they are ready
+    def fit(self, feats, Y):  # components are fitted outside
         return self
 
     def predict(self, feats):
-        total = self.lgbm.predict_total_quantiles(feats)[0.5]
+        total = self.lgbm.predict(feats).sum(axis=1)
         idx, sims = self.knn.neighbors(feats)
         curves = self.knn.Y_[idx]
         shapes = curves / (curves.sum(axis=2, keepdims=True) + 1e-9)

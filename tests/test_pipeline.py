@@ -29,8 +29,22 @@ def test_training_pipeline_runs_and_beats_global_mean(tmp_path):
     report = run(cfg)
 
     m = report["metrics"]
-    assert set(m) >= {"global_mean", "category_mean", "knn_analog", "lightgbm", "hybrid_lgbm_knn"}
+    assert set(m) >= {"global_mean", "store_scaled_mean", "category_mean", "knn_analog", "lightgbm", "hybrid_lgbm_knn"}
     assert m["lightgbm"]["WAPE_total"] < m["global_mean"]["WAPE_total"]
     saved = json.loads((tmp_path / "results" / "metrics.json").read_text())
     assert saved["best_model"] in m
     assert (tmp_path / "results" / "forecaster.joblib").exists()
+
+
+def test_ablation_runs(tmp_path):
+    from fashion_studio.forecasting.ablation import run as run_ablation
+
+    generate(tmp_path / "data", n_products=300, seed=4)
+    cfg = load_config()
+    cfg["data"]["root"] = str(tmp_path / "data")
+    cfg["features"]["cache_dir"] = str(tmp_path / "cache")
+    cfg["output"]["results_dir"] = str(tmp_path / "results")
+    cfg["models"]["lightgbm"]["n_estimators"] = 50
+    table = run_ablation(cfg)
+    assert "  without images" in table.index
+    assert (tmp_path / "results" / "ablation.md").exists()

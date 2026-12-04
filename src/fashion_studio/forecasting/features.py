@@ -11,14 +11,29 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from PIL import Image
+from PIL import Image, ImageFile
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import OneHotEncoder
 
 from .data import ATTRS
 
+ImageFile.LOAD_TRUNCATED_IMAGES = True  # accept slightly truncated JPEGs instead of crashing
+
 
 # --------------------------------------------------------------------------- images
+
+BAD_IMAGES: list[str] = []
+
+
+def load_image(path: Path) -> Image.Image:
+    """Open an image as RGB. Unreadable or missing files become a blank white image
+    (so one bad file doesn't stop training) and are recorded in BAD_IMAGES."""
+    try:
+        with Image.open(path) as im:
+            return im.convert("RGB")
+    except (OSError, ValueError, SyntaxError):
+        BAD_IMAGES.append(str(path))
+        return Image.new("RGB", (224, 224), (255, 255, 255))
 
 class ColorHistEmbedder:
     """Lightweight embedding: HSV colour histogram + shape statistics. No GPU needed."""
@@ -28,7 +43,7 @@ class ColorHistEmbedder:
     def embed(self, paths: list[Path]) -> np.ndarray:
         out = []
         for p in paths:
-            img = Image.open(p).convert("RGB").resize((96, 96))
+            img = load_image(p).resize((96, 96))
             hsv = np.asarray(img.convert("HSV"), dtype=float) / 255.0
             rgb = np.asarray(img, dtype=float) / 255.0
             fg = rgb.mean(axis=2) < 0.96                    # garment pixels (background is near-white)
@@ -65,7 +80,7 @@ class ClipEmbedder:
         feats = []
         with self.torch.no_grad():
             for i in range(0, len(paths), batch_size):
-                batch = self.torch.stack([self.preprocess(Image.open(p).convert("RGB")) for p in paths[i:i + batch_size]])
+                batch = self.torch.stack([self.preprocess(load_image(p)) for p in paths[i:i + batch_size]])
                 f = self.model.encode_image(batch.to(self.device))
                 f = f / f.norm(dim=-1, keepdim=True)
                 feats.append(f.cpu().numpy())
@@ -90,7 +105,13 @@ def embed_images(df: pd.DataFrame, images_dir: Path, embedder, cache_dir: Path |
     cache = cache_dir / f"emb_{embedder.name}_{key}.npy"
     if cache.exists():
         return np.load(cache)
+    n_bad = len(BAD_IMAGES)
     emb = embedder.embed(paths)
+    bad = BAD_IMAGES[n_bad:]
+    if bad:
+        print(f"  WARNING: {len(bad)} unreadable image(s) replaced with a blank image, e.g.:")
+        for b in bad[:5]:
+            print(f"    {b}")
     np.save(cache, emb)
     return emb
 
@@ -144,7 +165,8 @@ class FeatureBuilder:
     """Fit on the training set, then transform train/test/new designs the same way."""
 
     def __init__(self, gtrends: pd.DataFrame, images_dir: Path, embedder, cache_dir: Path | None,
-                 gtrend_window: int = 52, n_pca: int = 16, seed: int = 21):
+                 gtrend_window: int = 52, n_pca: int = 16, seed: int = 21,
+                 use_store_count: bool = False):
         self.gtrends = gtrends
         self.images_dir = Path(images_dir)
         self.embedder = embedder
@@ -152,6 +174,9 @@ class FeatureBuilder:
         self.window = gtrend_window
         self.n_pca = n_pca
         self.seed = seed
+        # The number of launch stores is always passed to models as feats["n_stores"] (they
+        # predict per-store sales and multiply). This flag additionally adds it as an input feature.
+        self.use_store_count = use_store_count
         self.ohe = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
         self.pca: PCA | None = None
         self.feature_names: list[str] = []
@@ -159,7 +184,14 @@ class FeatureBuilder:
     def _parts(self, df: pd.DataFrame) -> dict[str, np.ndarray]:
         emb = embed_images(df, self.images_dir, self.embedder, self.cache_dir)
         windows = gtrend_windows(df, self.gtrends, self.window)
-        return {"emb": emb, "gt_windows": windows, "gt": gtrend_summary(windows), "cal": calendar_features(df)}
+        if self.use_store_count and "n_stores" in df:
+            stores = np.log1p(df[["n_stores"]].to_numpy(dtype=np.float32))
+        else:
+            stores = np.zeros((len(df), 0), dtype=np.float32)
+        n_stores = (df["n_stores"].to_numpy(dtype=float) if "n_stores" in df
+                    else np.ones(len(df)))
+        return {"emb": emb, "gt_windows": windows, "gt": gtrend_summary(windows),
+                "cal": calendar_features(df), "stores": stores, "n_stores": np.maximum(n_stores, 1)}
 
     def fit_transform(self, df: pd.DataFrame) -> dict[str, np.ndarray]:
         parts = self._parts(df)
@@ -170,6 +202,7 @@ class FeatureBuilder:
             list(self.ohe.get_feature_names_out(ATTRS))
             + [f"gt_{a}_{s}" for a in ATTRS for s in ["last4", "last12", "mean52", "slope12", "momentum"]]
             + ["woy_sin", "woy_cos", "month_sin", "month_cos"]
+            + (["log_n_stores"] if parts["stores"].shape[1] else [])
             + [f"img_pc{i}" for i in range(n_comp)]
         )
         return self._assemble(parts, attrs)
@@ -181,5 +214,5 @@ class FeatureBuilder:
 
     def _assemble(self, parts: dict[str, np.ndarray], attrs: np.ndarray) -> dict[str, np.ndarray]:
         img_pcs = self.pca.transform(parts["emb"])
-        tab = np.hstack([attrs, parts["gt"], parts["cal"], img_pcs]).astype(np.float32)
+        tab = np.hstack([attrs, parts["gt"], parts["cal"], parts["stores"], img_pcs]).astype(np.float32)
         return {**parts, "attrs": attrs.astype(np.float32), "tab": tab}

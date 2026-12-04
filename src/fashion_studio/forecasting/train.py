@@ -23,10 +23,10 @@ import numpy as np
 import pandas as pd
 
 from ..config import load_config, resolve
-from .data import load_gtrends, load_split
+from .data import load_gtrends, load_season_split, load_split
 from .features import FeatureBuilder, get_embedder
 from .metrics import evaluate, interval_coverage, pinball_loss
-from .models import AttributeMean, GlobalMean, HybridTotalShape, KNNAnalog, LGBMDirect
+from .models import AttributeMean, GlobalMean, HybridTotalShape, KNNAnalog, LGBMRate, StoreScaledMean
 
 
 def run(cfg: dict) -> dict:
@@ -37,15 +37,22 @@ def run(cfg: dict) -> dict:
     np.random.seed(seed)
 
     print(f"Loading data from {root}")
-    train = load_split(root, dcfg["train_file"], dcfg["horizon"])
-    test = load_split(root, dcfg["test_file"], dcfg["horizon"])
+    if dcfg.get("split", "season") == "season":
+        train, test = load_season_split(root, dcfg["sales_file"], dcfg["test_seasons"], dcfg["horizon"])
+        print(f"  split: season (test seasons = {', '.join(dcfg['test_seasons'])})")
+    else:
+        train = load_split(root, dcfg["train_file"], dcfg["horizon"])
+        test = load_split(root, dcfg["test_file"], dcfg["horizon"])
+        print("  split: files")
     gtrends = load_gtrends(root, dcfg["gtrends_file"])
     print(f"  train products: {len(train)}   test products: {len(test)}")
 
     embedder = get_embedder(cfg["features"]["image_embedder"])
     fb = FeatureBuilder(gtrends, root / dcfg["images_dir"], embedder,
-                        resolve(cfg["features"]["cache_dir"]), dcfg["gtrend_window"], seed=seed)
-    print(f"Building features (image embedder: {embedder.name})")
+                        resolve(cfg["features"]["cache_dir"]), dcfg["gtrend_window"], seed=seed,
+                        use_store_count=cfg["features"].get("use_store_count", False))
+    print(f"Building features (image embedder: {embedder.name}, "
+          f"store count as feature: {'on' if fb.use_store_count else 'off'})")
     f_tr = fb.fit_transform(train.df)
     f_te = fb.transform(test.df)
     Ytr, Yte = train.sales, test.sales
@@ -53,12 +60,14 @@ def run(cfg: dict) -> dict:
     print("Training models")
     preds: dict[str, np.ndarray] = {}
     preds["global_mean"] = GlobalMean().fit(f_tr, Ytr).predict(f_te)
+    preds["store_scaled_mean"] = StoreScaledMean().fit(f_tr, Ytr).predict(f_te)
     preds["category_mean"] = AttributeMean("category").fit_df(train.df, Ytr).predict_df(test.df)
 
     knn = KNNAnalog(k=mcfg["knn"]["k"]).fit(f_tr, Ytr)
     preds["knn_analog"] = knn.predict(f_te)
 
-    lgbm = LGBMDirect(mcfg["lightgbm"], mcfg["quantiles"], seed).fit(f_tr, Ytr)
+    lgbm = LGBMRate(mcfg["lightgbm"], mcfg["quantiles"], seed,
+                    mcfg.get("tweedie_variance_power", 1.3)).fit(f_tr, Ytr)
     preds["lightgbm"] = lgbm.predict(f_te)
 
     hybrid = HybridTotalShape(lgbm, knn)
@@ -117,12 +126,19 @@ def main() -> None:
     ap.add_argument("--data-root", default=None, help="override data.root")
     ap.add_argument("--embedder", default=None, choices=["color_hist", "clip"])
     ap.add_argument("--results-dir", default=None)
+    ap.add_argument("--split", default=None, choices=["season", "files"])
+    ap.add_argument("--store-count-feature", action="store_true",
+                    help="also give the launch store count to LightGBM as an input feature")
     args = ap.parse_args()
     cfg = load_config(args.config)
     if args.data_root:
         cfg["data"]["root"] = args.data_root
     if args.embedder:
         cfg["features"]["image_embedder"] = args.embedder
+    if args.store_count_feature:
+        cfg["features"]["use_store_count"] = True
+    if args.split:
+        cfg["data"]["split"] = args.split
     if args.results_dir:
         cfg["output"]["results_dir"] = args.results_dir
     run(cfg)
