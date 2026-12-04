@@ -55,34 +55,48 @@ baseline is included so the model has to prove it learned something about the **
 **Metrics:** WAPE over all weeks (the VISUELLE benchmark metric), WAPE on the 12-week total (what
 matters for production quantity), bias (+ = overstock risk, − = stockout risk), P10–P90 coverage.
 
-### Results on VISUELLE 2.0 (1,900 unseen 2019 products, colour-histogram image features)
+### Results on VISUELLE 2.0 (1,900 unseen 2019 products, CLIP image features)
 
 |                   | WAPE weekly | MAE weekly | WAPE total | Bias % |
 |:------------------|------------:|-----------:|-----------:|-------:|
-| **lightgbm**      | **37.87** | **10.68** | **26.31** | **-9.63** |
+| **lightgbm**      | **37.25** | **10.51** | 25.44 | -11.03 |
+| hybrid_lgbm_knn   | 38.92 | 10.98 | 25.44 | -11.03 |
+| knn_analog        | 39.28 | 11.08 | **25.41** | **-6.18** |
 | store_scaled_mean | 39.46 | 11.13 | 28.77 | -15.87 |
-| hybrid_lgbm_knn   | 40.24 | 11.35 | 26.31 | -9.63 |
-| knn_analog        | 40.42 | 11.40 | 27.18 | -8.81 |
 | category_mean     | 86.11 | 24.29 | 81.72 | -15.50 |
 | global_mean       | 86.78 | 24.48 | 82.59 | -17.97 |
 
-- Against the strong store-scaled baseline, LightGBM cuts **total-demand error by 8.6%**
-  (28.8% → 26.3%) and **under-forecasting bias by 39%** (−15.9% → −9.6%).
+- Against the strong store-scaled baseline, LightGBM cuts **total-demand error by 11.6%**
+  (28.8% → 25.4%) and **under-forecasting bias by 31%** (−15.9% → −11.0%).
 - The P10–P90 demand interval contains the true 12-week total for **75.5%** of products (target: 80%).
 
-**Feature ablation** (remove one group, retrain; higher WAPE = that group helps):
+**Image features matter: CLIP vs. a simple colour histogram**
+
+| Image features | LightGBM WAPE weekly | LightGBM WAPE total | kNN analog WAPE total |
+|:--|--:|--:|--:|
+| Colour histogram | 37.87 | 26.31 | 27.18 |
+| **CLIP ViT-B-32** | **37.25** | **25.44** | **25.41** |
+
+With CLIP, "visually similar past products" are genuinely similar designs, so the kNN analog
+model improves most: how look-alike designs sold is a strong signal for a new one.
+
+**Feature ablation with CLIP** (remove one group, retrain; higher WAPE = that group helps):
 
 | Removed | WAPE weekly | WAPE total |
 |:--|--:|--:|
-| nothing (all features) | 37.87 | 26.31 |
-| image features | 38.58 | 27.26 |
-| calendar (release week) | 38.95 | 26.80 |
-| attributes (category / colour / fabric) | 38.91 | 27.10 |
-| Google Trends summary features | 37.54 | 25.89 |
+| nothing (all features) | 37.25 | 25.44 |
+| image features (CLIP) | 38.58 | 27.26 |
+| calendar (release week) | 38.23 | 25.95 |
+| Google Trends summary features | 37.48 | 25.36 |
+| attributes (category / colour / fabric) | 37.41 | 25.52 |
 
-Images, attributes and release timing all help. **Summary Google Trends statistics slightly hurt.**
-In the published work, trends add value only when the raw 52-week series feeds a neural model,
-which is on the roadmap.
+- **Images are the most valuable input:** removing them raises total error by 1.8 points
+  (with a colour histogram, removing images cost only 0.9).
+- **CLIP makes the hand-labelled attributes almost redundant.** The image already encodes
+  category, colour and fabric look, which is useful for designs coming out of the studio, where
+  attributes may not be labelled yet.
+- Summary Google Trends statistics are neutral. In the published work, trends add value only
+  when the raw 52-week series feeds a neural model, which is on the roadmap.
 
 **Lessons learned building this (things that went wrong first):**
 - VISUELLE 2.0's `stfore_*` files are built for a different task: 503 of 749 "test" products also
@@ -96,8 +110,6 @@ which is on the roadmap.
 
 **Known limitation:** seasons overlap in time, so ~5–15% of test products release before the last
 training products. The model can see their pre-release Google Trends data, but never any of their sales.
-
-> Next: re-run with CLIP image embeddings (`--embedder clip`).
 
 ## Quick start
 
@@ -164,6 +176,6 @@ fashion-studio-ai/
 
 ## What I'd improve next
 
-- Calibrate the P10–P90 interval (75.5% coverage, target 80%) with conformal prediction
+- Calibrate the P10–P90 interval (75.5% coverage, target 80%); reduce the remaining under-forecasting bias (−11%) with conformal prediction
 - Multimodal transformer that reads the raw 52-week trend series (GTM-Transformer style)
 - Size-level forecasts instead of product-level totals

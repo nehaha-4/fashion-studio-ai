@@ -77,13 +77,20 @@ class ClipEmbedder:
         self.model = self.model.to(self.device).eval()
 
     def embed(self, paths: list[Path], batch_size: int = 64) -> np.ndarray:
-        feats = []
+        import time
+
+        feats, t0 = [], time.time()
         with self.torch.no_grad():
             for i in range(0, len(paths), batch_size):
                 batch = self.torch.stack([self.preprocess(load_image(p)) for p in paths[i:i + batch_size]])
                 f = self.model.encode_image(batch.to(self.device))
                 f = f / f.norm(dim=-1, keepdim=True)
                 feats.append(f.cpu().numpy())
+                done = min(i + batch_size, len(paths))
+                rate = done / max(time.time() - t0, 1e-6)
+                eta = (len(paths) - done) / rate
+                print(f"\r  CLIP: {done}/{len(paths)} images  (~{eta / 60:.1f} min left)", end="", flush=True)
+        print()
         return np.vstack(feats).astype(np.float32)
 
 
