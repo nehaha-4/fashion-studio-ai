@@ -2,6 +2,10 @@
 
 **Design a garment → predict how it will sell → know how many to make, before production.**
 
+![Fashion Studio AI: two generated designs, each auto-tagged and given a demand forecast, order quantity and size split](docs/studio_demo.jpg)
+
+![Results: forecast error and profit backtest on 1,900 unseen 2019 products](docs/results.jpg)
+
 An AI digital fashion studio connected to a new-product demand forecaster and an inventory optimizer.
 Fast-fashion brands lose money on overstock (unsold units marked down) and stockouts (lost sales).
 The hard part is that a **new design has no sales history**, so this project forecasts demand from

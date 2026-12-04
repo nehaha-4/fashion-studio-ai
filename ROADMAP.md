@@ -28,7 +28,7 @@
 - [x] Colourways ranked by predicted demand
 - [x] Automatic attribute tagging with CLIP zero-shot (category, colour, fabric)
 - [x] Live forecast + order plan for every design (Gradio app + CLI)
-- [ ] Demo GIF / screenshots in README
+- [x] Showcase images in README (docs/)
 - [ ] Tech pack PDF export
 
 ## Week 5: Integration (`src/fashion_studio/api`)
