@@ -6,3 +6,6 @@ transformers>=4.44
 accelerate>=0.33
 safetensors>=0.4
 gradio>=5.0
+# FastAPI 0.165 (used by Gradio) calls opentelemetry's get_logger positionally; 1.46 made those
+# arguments keyword-only and the app fails to start. Remove this pin once FastAPI is updated.
+opentelemetry-api>=1.44,<1.46
