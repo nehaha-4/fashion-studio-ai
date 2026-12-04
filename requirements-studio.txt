@@ -1,0 +1,8 @@
+# Phase 3: design studio. Install the CUDA build of torch FIRST (see README), then:
+#   pip install -r requirements-studio.txt
+open_clip_torch>=2.24
+diffusers>=0.30
+transformers>=4.44
+accelerate>=0.33
+safetensors>=0.4
+gradio>=5.0

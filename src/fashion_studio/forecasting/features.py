@@ -67,14 +67,23 @@ class ClipEmbedder:
 
     name = "clip"
 
-    def __init__(self, model_name: str = "ViT-B-32", pretrained: str = "laion2b_s34b_b79k"):
-        import open_clip  # noqa: F401  (imported lazily so the base install stays light)
+    def __init__(self, model_name: str = "ViT-B-32", pretrained: str = "laion2b_s34b_b79k",
+                 device: str | None = None):
+        import open_clip  # imported lazily so the base install stays light
         import torch
 
         self.torch = torch
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model, _, self.preprocess = open_clip.create_model_and_transforms(model_name, pretrained=pretrained)
         self.model = self.model.to(self.device).eval()
+        self.tokenizer = open_clip.get_tokenizer(model_name)
+
+    def embed_text(self, texts: list[str]) -> np.ndarray:
+        """Normalised CLIP text embeddings (used for zero-shot attribute tagging)."""
+        with self.torch.no_grad():
+            f = self.model.encode_text(self.tokenizer(texts).to(self.device))
+            f = f / f.norm(dim=-1, keepdim=True)
+        return f.cpu().numpy().astype(np.float32)
 
     def embed(self, paths: list[Path], batch_size: int = 64) -> np.ndarray:
         import time
@@ -94,11 +103,11 @@ class ClipEmbedder:
         return np.vstack(feats).astype(np.float32)
 
 
-def get_embedder(name: str):
+def get_embedder(name: str, device: str | None = None):
     if name == "color_hist":
         return ColorHistEmbedder()
     if name == "clip":
-        return ClipEmbedder()
+        return ClipEmbedder(device=device)
     raise ValueError(f"Unknown image_embedder: {name}")
 
 

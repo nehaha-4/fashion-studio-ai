@@ -22,11 +22,13 @@
 - [x] Safety stock + reorder point for in-season restocking
 - [x] Backtest: +13.7% profit vs. naive orders, sensitivity across 5 cost scenarios
 
-## Week 4: Design studio (`src/fashion_studio/studio`)
-- [ ] Text-to-design with SDXL (or SDXL-Turbo for speed) via diffusers
-- [ ] Sketch-to-design with ControlNet (scribble / lineart)
-- [ ] Recolor / pattern swap for colourway variations
-- [ ] Automatic attribute tagging with CLIP zero-shot (category, color, fabric look)
+## Week 4: Design studio (`src/fashion_studio/studio`) ✅
+- [x] Text-to-design with SD-Turbo (fits a 4 GB GPU)
+- [x] Sketch-to-design with SD 1.5 + ControlNet scribble (CPU offload)
+- [x] Colourways ranked by predicted demand
+- [x] Automatic attribute tagging with CLIP zero-shot (category, colour, fabric)
+- [x] Live forecast + order plan for every design (Gradio app + CLI)
+- [ ] Demo GIF / screenshots in README
 - [ ] Tech pack PDF export
 
 ## Week 5: Integration (`src/fashion_studio/api`)

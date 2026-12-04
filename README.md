@@ -22,8 +22,8 @@ what the product *looks like*, its attributes, and pre-release Google Trends sig
 |---|---|---|
 | 1 | New-product demand forecasting (`src/fashion_studio/forecasting`) | ✅ done |
 | 2 | Inventory optimizer: calibrated demand ranges, newsvendor orders, size split, restock, profit backtest (`src/fashion_studio/inventory`) | ✅ done |
-| 3 | Design studio: text/sketch-to-design, recolor, attribute tagging | ⏳ next |
-| 4 | Integration: new design → forecast → order recommendation (FastAPI) | ⏳ |
+| 3 | Design studio: text/sketch-to-design, colourways, CLIP tagging, live demand scoring (`src/fashion_studio/studio`) | ✅ built |
+| 4 | API + database (FastAPI), auth and roles | ⏳ next |
 | 5 | Dashboard + Docker + demo | ⏳ |
 
 See [ROADMAP.md](ROADMAP.md) for the week-by-week plan.
@@ -167,6 +167,47 @@ which is typical in fashion.
 products is under-counted (this makes all policies look worse, not better). Size split and restock
 are planning outputs, not backtested, because VISUELLE 2.0 has no size-level or intra-season stock decisions.
 
+## Phase 3: design studio
+
+A web app where a designer creates a garment and immediately sees how it is predicted to sell
+and how many units to make.
+
+| Tab | What it does | Model |
+|:--|:--|:--|
+| **Text → design** | Describe a garment and get 1–4 variants, each with a demand forecast | SD-Turbo (a few seconds per image on a 4 GB GPU) |
+| **Sketch → design** | Draw a rough silhouette and get a rendered design | Stable Diffusion 1.5 + ControlNet (scribble), CPU offload to fit 4 GB |
+| **Colourways** | Recolour one design in many colours and **rank colourways by predicted demand** | *Exact*: shading-preserving pixel recolour with edge-connected background detection. *AI*: SD-Turbo image-to-image redraw, for white or complex garments |
+
+For every design the studio:
+1. **Tags** category, colour and fabric with CLIP zero-shot classification, using the forecaster's own
+   vocabulary, so unlabelled new designs can be scored. Anything the designer sets manually wins.
+2. **Forecasts** the 12-week demand curve and a calibrated P10–P90 range from the image plus the
+   launch plan (release date, number of stores, price), using the Phase 1 model trained on all 5,355 products.
+3. **Plans** the order: newsvendor order quantity, size split, restock week and expected profit (Phase 2).
+
+Designs are generated in VISUELLE's catalogue style (single garment, white background), so new
+designs look like the products the forecaster learned from. SD-Turbo ignores negative prompts,
+so the "flat-lay, garment only" instruction is placed at the very start of the prompt, where it has most effect.
+
+```bash
+# GPU build of PyTorch first (example: CUDA 12.8; pick the index matching your driver)
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+pip install -r requirements-studio.txt
+
+# 1. Train the final scorer on all products (once)
+python -m fashion_studio.studio.scorer --data-root C:\data\visuelle2 --embedder clip
+
+# 2a. Command line
+python -m fashion_studio.studio.cli "flowy midi dress with puff sleeves" --n 4 --release 2020-04-06 --stores 25
+
+# 2b. Web app
+python -m fashion_studio.studio.app
+```
+
+**Limitations:** forecasts for designs far from anything in the 2016–2019 catalogue are less
+reliable. Google Trends data ends in 2020, so later release dates reuse the last available year.
+SD-Turbo is licensed for non-commercial use.
+
 ## Quick start
 
 ```bash
@@ -229,7 +270,14 @@ fashion-studio-ai/
 │   │   ├── demand.py              # out-of-fold calibrated demand distributions
 │   │   ├── policy.py              # newsvendor order, size split, restock week, plan
 │   │   └── backtest.py            # profit backtest + sensitivity
-│   ├── studio/                    # Phase 3
+│   ├── studio/
+│   │   ├── scorer.py              # final model: design image -> forecast -> order plan
+│   │   ├── generate.py            # SD-Turbo text->design, SD1.5 ControlNet sketch->design
+│   │   ├── tagger.py              # CLIP zero-shot category / colour / fabric tagging
+│   │   ├── recolor.py             # colourways that keep shading and silhouette
+│   │   ├── service.py             # generate -> tag -> forecast -> plan workflow
+│   │   ├── cli.py                 # command-line tool
+│   │   └── app.py                 # Gradio web app
 │   └── api/                       # Phase 4
 ├── tests/
 ├── notebooks/                     # EDA and experiments
